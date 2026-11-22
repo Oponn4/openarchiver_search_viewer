@@ -422,7 +422,10 @@ def _start_fetch(account: Account, limit: int) -> Future:
 
 
 @router.get("/api/inbox")
-def get_inbox(limit: int = Query(50, ge=1, le=MAX_LIMIT)) -> dict[str, Any]:
+def get_inbox(
+    limit: int = Query(50, ge=1, le=MAX_LIMIT),
+    quick: bool = Query(False, description="Answer from the cache at once; the refresh keeps running."),
+) -> dict[str, Any]:
     accounts = load_accounts()
     futures = {account.id: _start_fetch(account, limit) for account in accounts}
     with _LOCK:
@@ -430,7 +433,10 @@ def get_inbox(limit: int = Query(50, ge=1, le=MAX_LIMIT)) -> dict[str, Any]:
             account.id in _CACHE and time.time() - _CACHE[account.id][0] < INBOX_FRESH_SECONDS
             for account in accounts
         )
-    if not all_fresh:
+        # quick: the app shows this at once and asks again without quick, which then waits for
+        # the fetches started here. Only accounts without any cache are waited for.
+        all_cached = all(account.id in _CACHE for account in accounts)
+    if not all_fresh and not (quick and all_cached):
         wait(futures.values(), timeout=INBOX_DEADLINE_SECONDS)
 
     results: list[dict[str, Any]] = []
