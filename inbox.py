@@ -701,13 +701,18 @@ def _imap_action(
         current = _uidvalidity(conn)
         if current != uidvalidity:
             raise HTTPException(status_code=409, detail="Mailbox changed, reload the inbox")
-        if _message_id(conn, uid) is None:
+        message_id = _message_id(conn, uid)
+        if message_id is None:
             raise HTTPException(status_code=404, detail=f"Message is no longer in {folder}")
         if box != "inbox":
             # Out of spam: "notspam" back to the inbox (Gmail learns from that), "delete" to trash.
             # Out of trash or archive: "restore" back to the inbox.
             if action not in ("notspam", "restore"):
                 return _move_to_trash(conn, account, uid)
+            # Before the move: the push watcher sees the mail in the inbox right after it.
+            import push  # late: push imports inbox
+
+            push.suppress(account.name, message_id)
             if box == "archive" and special_folders(conn).get("\\all") == folder:
                 # Gmail All Mail: removing a mail from there deletes it. Adding the Inbox label is a COPY.
                 status, data = conn.uid("COPY", uid, "INBOX")

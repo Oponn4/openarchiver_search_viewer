@@ -213,6 +213,18 @@ def _first_notice(user: str, message_id: str) -> bool:
         return True
 
 
+def suppress(account_name: str, message_id: str) -> None:
+    """No notification for this mail for a while: it comes back to the inbox through Apport itself
+    (out of spam, trash or archive) and lands there under a new UID, which the watcher would
+    otherwise announce as new mail."""
+    if not message_id:
+        return
+    now = time.time()
+    with _SEEN_LOCK:
+        for user in _account_users(account_name):
+            _recent[(user, message_id)] = now
+
+
 def notify(account_name: str, item_id: str, sender: str, subject: str, message_id: str) -> None:
     for user in _account_users(account_name):
         if not _first_notice(user, message_id):
