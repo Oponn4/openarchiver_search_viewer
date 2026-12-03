@@ -74,6 +74,11 @@ def trash_message(item_id: str) -> dict[str, Any]:
     return inbox.message_response(item_id, "trash")
 
 
+@router.get("/api/trash/{item_id}/eml")
+def trash_eml(item_id: str) -> Response:
+    return inbox.eml_response(item_id, "trash")
+
+
 @router.get("/api/trash/{item_id}/attachments/{index}")
 def trash_attachment(item_id: str, index: int, download: bool = False) -> Response:
     return inbox.attachment_response(item_id, index, download, "trash")

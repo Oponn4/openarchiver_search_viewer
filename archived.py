@@ -50,6 +50,15 @@ def archived_message(item_id: str) -> dict[str, Any]:
         raise _stale(item_id, error)
 
 
+@router.get("/api/archive/{item_id}/eml")
+def archived_eml(item_id: str) -> Response:
+    _owned(item_id)
+    try:
+        return inbox.eml_response(item_id, "archive")
+    except HTTPException as error:
+        raise _stale(item_id, error)
+
+
 @router.get("/api/archive/{item_id}/attachments/{index}")
 def archived_attachment(item_id: str, index: int, download: bool = False) -> Response:
     _owned(item_id)

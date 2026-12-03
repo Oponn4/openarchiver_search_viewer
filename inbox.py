@@ -931,6 +931,24 @@ def message_response(item_id: str, box: str) -> dict[str, Any]:
     }
 
 
+@router.get("/api/inbox/{item_id}/eml")
+def inbox_eml(item_id: str) -> Response:
+    return eml_response(item_id, "inbox")
+
+
+def eml_response(item_id: str, box: str) -> Response:
+    """The original mail byte for byte, for sharing from the app (Files, AirDrop, Paperless)."""
+    _, payload = _raw(item_id, box)
+    message = BytesParser(policy=policy.default).parsebytes(payload, headersonly=True)
+    subject = re.sub(r'[\\/*?:"<>|\x00-\x1f]', "", str(message.get("Subject", ""))).strip()[:120]
+    filename = f"{subject or 'Mail'}.eml"
+    headers = {
+        "Content-Disposition": _viewer().content_disposition(filename, "attachment"),
+        "X-Content-Type-Options": "nosniff",
+    }
+    return Response(content=payload, media_type="message/rfc822", headers=headers)
+
+
 @router.get("/api/inbox/{item_id}/attachments/{index}")
 def inbox_attachment(item_id: str, index: int, download: bool = False) -> Response:
     return attachment_response(item_id, index, download, "inbox")

@@ -63,6 +63,11 @@ def sent_message(item_id: str) -> dict[str, Any]:
     return inbox.message_response(item_id, "sent")
 
 
+@router.get("/api/sent/{item_id}/eml")
+def sent_eml(item_id: str) -> Response:
+    return inbox.eml_response(item_id, "sent")
+
+
 @router.get("/api/sent/{item_id}/attachments/{index}")
 def sent_attachment(item_id: str, index: int, download: bool = False) -> Response:
     return inbox.attachment_response(item_id, index, download, "sent")

@@ -115,6 +115,11 @@ def spam_message(item_id: str) -> dict[str, Any]:
     return inbox.message_response(item_id, "spam")
 
 
+@router.get("/api/spam/{item_id}/eml")
+def spam_eml(item_id: str) -> Response:
+    return inbox.eml_response(item_id, "spam")
+
+
 @router.get("/api/spam/{item_id}/attachments/{index}")
 def spam_attachment(item_id: str, index: int, download: bool = False) -> Response:
     return inbox.attachment_response(item_id, index, download, "spam")
