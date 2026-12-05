@@ -363,7 +363,8 @@ async def current_user(request: Request, call_next):
     if request.url.path in ("/api/inbox", "/api/spam", "/api/sent", "/api/trash", "/api/archive", "/api/newsletters") and user is None and users.multi_user():
         print(f"no user for {request.url.path}: cookie {'set' if request.cookies.get('auth_token') else 'missing'}", flush=True)
     # Through the public host only paired devices pass (devices.py); Nginx has checked the certificate.
-    if devices.is_public(request):
+    # The demo pairing route has no device yet; it checks its own code (devices.demo_pair).
+    if devices.is_public(request) and request.url.path != devices.DEMO_PATH:
         problem = devices.check_public(request, user)
         if problem is not None:
             print(f"public request refused: {problem} path={request.url.path}", flush=True)
@@ -1224,6 +1225,7 @@ app.include_router(archived.router, dependencies=[Depends(verify_api_auth)])
 app.include_router(compose.router, dependencies=[Depends(verify_api_auth)])
 app.include_router(push.router, dependencies=[Depends(verify_api_auth)])
 app.include_router(devices.router, dependencies=[Depends(verify_api_auth)])
+app.include_router(devices.demo_router)
 
 
 @app.on_event("startup")

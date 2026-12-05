@@ -21,6 +21,12 @@ A device gets its certificate at home: the app makes a key that never leaves the
 its public half to POST /api/devices/pair. That route refuses requests that came through the
 public host, so a stolen password alone can never pair a new device from outside.
 
+One exception, for Apple's review of the Default Mail App entitlement only: POST
+/api/devices/demo-pair certifies a device for the fixed user `demo` against a short-lived code made
+with `python devices.py demo-code`. It needs no session and is reached through its own small proxy
+host that forwards this one path and nothing else. It can never pair for any other user, and `demo`
+sees only the demo mailbox (users.json).
+
 The CA key lives in APPORT_STATE_DIR/device-ca/ and is created on first use. Only ca.pem goes to
 Nginx Proxy Manager.
 """
@@ -28,10 +34,13 @@ Nginx Proxy Manager.
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import binascii
 import json
 import os
 import secrets
+import sys
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -48,6 +57,14 @@ from pydantic import BaseModel, Field
 import users
 
 router = APIRouter()
+# Mounted without the session check: the demo device has no session before it is paired.
+demo_router = APIRouter()
+DEMO_USER = "demo"
+DEMO_CERT_DAYS = 30
+DEMO_PATH = "/api/devices/demo-pair"
+DEMO_WINDOW_SECONDS = 15 * 60
+DEMO_MAX_FAILURES = 10
+_DEMO_FAILURES: list[float] = []
 
 CERT_DAYS = 2 * 365
 _LOCK = threading.Lock()
@@ -205,6 +222,11 @@ def pair(body: PairRequest, request: Request) -> dict[str, Any]:
     user = users.CURRENT.get()
     if user is None and users.multi_user():
         raise HTTPException(status_code=401, detail="Unauthorized")
+    return _issue(body, user or users.OWNER, CERT_DAYS)
+
+
+def _issue(body: PairRequest, owner: str, days: int) -> dict[str, Any]:
+    """Certify the device's public key for `owner` and remember the device."""
     try:
         point = base64.b64decode(body.publicKey, validate=True)
         public_key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
@@ -214,7 +236,6 @@ def pair(body: PairRequest, request: Request) -> dict[str, Any]:
     ca_cert, ca_key = ca()
     serial = int.from_bytes(secrets.token_bytes(16), "big") >> 1
     name = body.name.strip()
-    owner = user or users.OWNER
     now = datetime.now(timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -226,7 +247,7 @@ def pair(body: PairRequest, request: Request) -> dict[str, Any]:
         .public_key(public_key)
         .serial_number(serial)
         .not_valid_before(now - timedelta(minutes=5))
-        .not_valid_after(now + timedelta(days=CERT_DAYS))
+        .not_valid_after(now + timedelta(days=days))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
         .sign(ca_key, hashes.SHA256())
@@ -287,3 +308,65 @@ def remove_device(serial: str) -> dict[str, Any]:
         _save(devices)
     print(f"device removed: user={user} name={device.get('name')!r} serial={key}", flush=True)
     return {"success": True}
+
+
+class DemoPairRequest(PairRequest):
+    code: str = Field(..., min_length=8, max_length=64)
+
+
+def _demo_code_path() -> Path:
+    return _state() / "demo-pair.json"
+
+
+def _code_hash(code: str) -> str:
+    return hashlib.sha256(code.strip().upper().replace("-", "").encode()).hexdigest()
+
+
+@demo_router.post(DEMO_PATH)
+def demo_pair(body: DemoPairRequest) -> dict[str, Any]:
+    """Pair a reviewer's device for the user `demo`, with a code that runs out in time and uses."""
+    now = time.time()
+    with _LOCK:
+        _DEMO_FAILURES[:] = [stamp for stamp in _DEMO_FAILURES if now - stamp < DEMO_WINDOW_SECONDS]
+        if len(_DEMO_FAILURES) >= DEMO_MAX_FAILURES:
+            raise HTTPException(status_code=429, detail="Too many attempts, try again later")
+        try:
+            entry = json.loads(_demo_code_path().read_text())
+        except (OSError, ValueError):
+            entry = {}
+        valid = (
+            bool(entry.get("hash"))
+            and float(entry.get("expiresAt") or 0) > now
+            and int(entry.get("usesLeft") or 0) > 0
+            and hmac.compare_digest(entry["hash"], _code_hash(body.code))
+        )
+        if not valid:
+            _DEMO_FAILURES.append(now)
+            print("demo pairing refused: bad or expired code", flush=True)
+            raise HTTPException(status_code=403, detail="Invalid or expired code")
+        if DEMO_USER not in users.load():
+            raise HTTPException(status_code=403, detail="Demo access is not set up")
+        entry["usesLeft"] = int(entry["usesLeft"]) - 1
+        _demo_code_path().write_text(json.dumps(entry))
+    return _issue(body, DEMO_USER, DEMO_CERT_DAYS)
+
+
+def _new_demo_code(hours: float, uses: int) -> None:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    raw = "".join(secrets.choice(alphabet) for _ in range(12))
+    code = "-".join(raw[i:i + 4] for i in range(0, 12, 4))
+    path = _demo_code_path()
+    path.write_text(json.dumps({"hash": _code_hash(code), "expiresAt": time.time() + hours * 3600, "usesLeft": uses}))
+    path.chmod(0o600)
+    print(f"Demo code {code}, valid {hours:g} h for {uses} device(s)")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1] == "demo-code":
+        _new_demo_code(float(sys.argv[2]) if len(sys.argv) > 2 else 24, int(sys.argv[3]) if len(sys.argv) > 3 else 3)
+    elif len(sys.argv) == 2 and sys.argv[1] == "demo-off":
+        _demo_code_path().unlink(missing_ok=True)
+        print("Demo code removed")
+    else:
+        sys.exit("usage: python devices.py demo-code [hours] [uses] | demo-off")
+
