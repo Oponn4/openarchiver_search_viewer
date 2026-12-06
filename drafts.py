@@ -33,7 +33,8 @@ _lock = threading.Lock()
 
 
 class DraftIn(BaseModel):
-    accountId: str = Field(..., max_length=200)
+    # Optional for a reply or forward: then the account the original came to.
+    accountId: str = Field("", max_length=200)
     to: list[str] = Field([], max_length=50)
     cc: list[str] = Field([], max_length=50)
     bcc: list[str] = Field([], max_length=50)
@@ -73,21 +74,27 @@ def _text_html(text: str) -> str:
 
 @router.post("/api/drafts", status_code=201)
 def create_draft(body: DraftIn, request: Request) -> dict[str, Any]:
-    accounts = {account.id: account for account in inbox.load_accounts()}
-    if body.accountId not in accounts:
-        raise HTTPException(status_code=400, detail="Unknown account")
     if body.mode not in compose.MODES:
         raise HTTPException(status_code=400, detail="Unknown mode")
-    # Same checks as sending, so the draft does not fail only when the user sends it.
-    to, cc, bcc = compose._recipients(body.to), compose._recipients(body.cc), compose._recipients(body.bcc)
-    if body.mode == "new" and not (to or cc or bcc):
-        raise HTTPException(status_code=400, detail="No recipient")
+    if body.html and body.text:
+        raise HTTPException(status_code=400, detail="Either html or text")
+    # A reply or forward fills what was left empty the way the app does (compose_start): account,
+    # recipients, subject. The quote is added when the user sends.
     if body.mode != "new":
         if not body.item:
             raise HTTPException(status_code=400, detail="Reply or forward without the original")
-        compose._original(body.item, body.box)
-    if body.html and body.text:
-        raise HTTPException(status_code=400, detail="Either html or text")
+        start = compose.compose_start(body.item, body.mode, body.box)
+        body.accountId = body.accountId or start["accountId"]
+        if not (body.to or body.cc or body.bcc):
+            body.to, body.cc = start["to"], start["cc"]
+        body.subject = body.subject or start["subject"]
+    accounts = {account.id: account for account in inbox.load_accounts()}
+    if body.accountId not in accounts:
+        raise HTTPException(status_code=400, detail="Unknown account")
+    # Same checks as sending, so the draft does not fail only when the user sends it.
+    to, cc, bcc = compose._recipients(body.to), compose._recipients(body.cc), compose._recipients(body.bcc)
+    if body.mode != "forward" and not (to or cc or bcc):
+        raise HTTPException(status_code=400, detail="No recipient")
     draft = {
         "id": str(uuid.uuid4()),
         "createdAt": int(time.time() * 1000),
