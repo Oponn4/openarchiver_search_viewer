@@ -34,6 +34,8 @@ import archived
 import trash
 import compose
 import devices
+import drafts
+import agent_token
 import logos
 import newsletters
 import push
@@ -376,6 +378,23 @@ async def no_cache_headers(request: Request, call_next):
 @app.middleware("http")
 async def current_user(request: Request, call_next):
     # Set before call_next: the endpoint runs in a copy of this context and sees the user.
+    # A Claude session on the home server (agent_token.py): fixed user, fixed routes, home only.
+    authorization = request.headers.get("authorization", "")
+    if authorization[:7].lower() == "bearer ":
+        agent_user = agent_token.user_for(authorization[7:].strip())
+        if agent_user is None:
+            print(f"agent refused: bad token path={request.url.path}", flush=True)
+            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+        if devices.is_public(request):
+            print(f"agent refused: public path={request.url.path}", flush=True)
+            return JSONResponse({"detail": "Agent token only at home"}, status_code=403)
+        if not agent_token.allowed(request.method, request.url.path):
+            print(f"agent refused: {request.method} {request.url.path} not allowed", flush=True)
+            return JSONResponse({"detail": "Not allowed for the agent token"}, status_code=403)
+        users.CURRENT.set(agent_user)
+        request.state.agent = True
+        print(f"agent: {request.method} {request.url.path} user={agent_user}", flush=True)
+        return await call_next(request)
     user = SESSION_USERS.get(request.cookies.get("auth_token") or "")
     users.CURRENT.set(user)
     if request.url.path in ("/api/inbox", "/api/spam", "/api/sent", "/api/trash", "/api/archive", "/api/newsletters") and user is None and users.multi_user():
@@ -454,7 +473,10 @@ def is_valid_auth_token(auth_token: str | None) -> bool:
     return True
 
 
-def verify_api_auth(auth_token: str | None = Cookie(None)):
+def verify_api_auth(request: Request, auth_token: str | None = Cookie(None)):
+    # The agent token was checked in the middleware, including its route list.
+    if getattr(request.state, "agent", False):
+        return
     if not is_valid_auth_token(auth_token):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
@@ -1244,6 +1266,7 @@ app.include_router(compose.router, dependencies=[Depends(verify_api_auth)])
 app.include_router(push.router, dependencies=[Depends(verify_api_auth)])
 app.include_router(devices.router, dependencies=[Depends(verify_api_auth)])
 app.include_router(devices.demo_router)
+app.include_router(drafts.router, dependencies=[Depends(verify_api_auth)])
 
 
 @app.on_event("startup")
