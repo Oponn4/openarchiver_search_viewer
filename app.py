@@ -23,6 +23,8 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Depends, Cookie, Request
 from fastapi.responses import FileResponse, Response, RedirectResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 
 import inbox
@@ -340,6 +342,22 @@ APP_TITLE = required_config_str("app", "title")
 
 
 app = FastAPI(title=APP_TITLE)
+
+
+@app.exception_handler(HTTPException)
+async def log_client_errors(request: Request, exc: HTTPException):
+    # The access log shows only "400 Bad Request"; keep the reason so a failed action can be traced.
+    # 401 (expired session) and 404 (missing sender logos) are routine and stay out.
+    if 400 <= exc.status_code < 500 and exc.status_code not in (401, 404):
+        print(f"{request.method} {request.url.path} {exc.status_code}: {exc.detail}", flush=True)
+    return await http_exception_handler(request, exc)
+
+
+@app.exception_handler(RequestValidationError)
+async def log_validation_errors(request: Request, exc: RequestValidationError):
+    fields = ", ".join(".".join(str(part) for part in error.get("loc", ())) + f" {error.get('type', '')}" for error in exc.errors())
+    print(f"{request.method} {request.url.path} 422: {fields}", flush=True)
+    return await request_validation_exception_handler(request, exc)
 
 
 @app.middleware("http")

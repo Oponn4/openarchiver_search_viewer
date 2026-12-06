@@ -512,8 +512,24 @@ class SendRequest(BaseModel):
     uploads: list[str] = []
 
 
+ANGLE_ADDRESS = re.compile(r"^(?P<name>.*)<(?P<address>[^<>]+)>\s*$", re.S)
+
+
+def _recipient(value: str) -> list[tuple[str, str]]:
+    # The app sends one recipient per entry as `Name <address>` without quoting the name.
+    # getaddresses() misreads such names when they hold an @ or a comma ("a@b.de <a@b.de>",
+    # "Müller, Max <m@x.de>"), so take the address from the angle brackets ourselves.
+    match = ANGLE_ADDRESS.match(value.strip())
+    if match:
+        address = match.group("address").strip()
+        name = match.group("name").strip().strip('"').strip()
+        return [("" if name.lower() == address.lower() else name, address)]
+    # A bare address, or several pasted into one entry ("a@b.de, c@d.de").
+    return [(name, address.strip()) for name, address in getaddresses([value]) if address.strip()]
+
+
 def _recipients(values: list[str]) -> list[tuple[str, str]]:
-    pairs = [(name, address.strip()) for name, address in getaddresses(values) if address.strip()]
+    pairs = [pair for value in values for pair in _recipient(value)]
     for _, address in pairs:
         if not re.fullmatch(r"[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+", address):
             raise HTTPException(status_code=400, detail=f"Not a mail address: {address}")
