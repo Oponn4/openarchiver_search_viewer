@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 import compose
@@ -125,8 +125,8 @@ def list_drafts() -> dict[str, Any]:
         return {"drafts": _load()}
 
 
-@router.delete("/api/drafts/{draft_id}", status_code=204)
-def delete_draft(draft_id: str) -> Response:
+@router.delete("/api/drafts/{draft_id}")
+def delete_draft(draft_id: str) -> dict[str, bool]:
     with _lock:
         drafts = _load()
         kept = [draft for draft in drafts if draft.get("id") != draft_id]
@@ -134,4 +134,4 @@ def delete_draft(draft_id: str) -> Response:
             raise HTTPException(status_code=404, detail="Unknown draft")
         _store(kept)
     print(f"drafts: removed {draft_id}", flush=True)
-    return Response(status_code=204)
+    return {"success": True}
