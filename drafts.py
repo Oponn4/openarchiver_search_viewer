@@ -3,7 +3,9 @@
 A Claude session (apport-mcp, see agent_token.py) leaves a draft here; the app fetches the list,
 moves each draft into its own draft bar and deletes it here. Nothing in this module sends: the draft
 goes out only when the user opens it in the app and sends it like any other. A reply or forward
-names its original (item + box) and gets the quote at send time, as from the app.
+names its original (item + box) and gets the quote at send time, as from the app. Own files go up
+first through POST /api/compose/uploads, the same way the app adds them; the draft only lists the
+upload ids. A forward keeps all attachments of the original unless it names fewer.
 
 Drafts wait per user in APPORT_STATE_DIR/drafts.json (drafts-<user>.json for other users).
 """
@@ -45,6 +47,10 @@ class DraftIn(BaseModel):
     mode: str = "new"
     item: str | None = Field(None, max_length=500)
     box: str = "inbox"
+    # Ids from POST /api/compose/uploads.
+    uploads: list[str] = Field([], max_length=20)
+    # Forward only: indexes of the original's attachments to keep; None keeps all.
+    forwardAttachments: list[int] | None = Field(None, max_length=100)
 
 
 def _file() -> Path:
@@ -80,6 +86,7 @@ def create_draft(body: DraftIn, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Either html or text")
     # A reply or forward fills what was left empty the way the app does (compose_start): account,
     # recipients, subject. The quote is added when the user sends.
+    forward: list[int] = []
     if body.mode != "new":
         if not body.item:
             raise HTTPException(status_code=400, detail="Reply or forward without the original")
@@ -88,6 +95,11 @@ def create_draft(body: DraftIn, request: Request) -> dict[str, Any]:
         if not (body.to or body.cc or body.bcc):
             body.to, body.cc = start["to"], start["cc"]
         body.subject = body.subject or start["subject"]
+        if body.mode == "forward":
+            available = [attachment["index"] for attachment in start["attachments"]]
+            forward = available if body.forwardAttachments is None else [i for i in available if i in body.forwardAttachments]
+    elif body.forwardAttachments:
+        raise HTTPException(status_code=400, detail="forwardAttachments only for a forward")
     accounts = {account.id: account for account in inbox.load_accounts()}
     if body.accountId not in accounts:
         raise HTTPException(status_code=400, detail="Unknown account")
@@ -95,6 +107,11 @@ def create_draft(body: DraftIn, request: Request) -> dict[str, Any]:
     to, cc, bcc = compose._recipients(body.to), compose._recipients(body.cc), compose._recipients(body.bcc)
     if body.mode != "forward" and not (to or cc or bcc):
         raise HTTPException(status_code=400, detail="No recipient")
+    uploads = []
+    for upload_id in dict.fromkeys(body.uploads):
+        # Raises 400/404 for a malformed, expired or foreign id.
+        filename, _, data = compose._load_upload(upload_id)
+        uploads.append({"id": upload_id, "filename": filename, "sizeBytes": len(data)})
     draft = {
         "id": str(uuid.uuid4()),
         "createdAt": int(time.time() * 1000),
@@ -108,6 +125,8 @@ def create_draft(body: DraftIn, request: Request) -> dict[str, Any]:
         "mode": body.mode,
         "item": body.item if body.mode != "new" else None,
         "box": body.box,
+        "uploads": uploads,
+        "forwardAttachments": forward,
     }
     with _lock:
         drafts = _load()
@@ -115,7 +134,7 @@ def create_draft(body: DraftIn, request: Request) -> dict[str, Any]:
             raise HTTPException(status_code=409, detail=f"Already {MAX_DRAFTS} drafts waiting")
         drafts.append(draft)
         _store(drafts)
-    print(f"drafts: created {draft['id']} source={draft['source']} account={accounts[body.accountId].name} mode={body.mode}", flush=True)
+    print(f"drafts: created {draft['id']} source={draft['source']} account={accounts[body.accountId].name} mode={body.mode} uploads={len(uploads)}", flush=True)
     return {"id": draft["id"]}
 
 

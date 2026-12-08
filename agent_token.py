@@ -34,6 +34,7 @@ ALLOWED: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
         ("GET", r"/api/compose/accounts"),
         ("GET", r"/api/drafts"),
         ("POST", r"/api/drafts"),
+        ("POST", r"/api/compose/uploads"),  # files for a draft, not sending
     )
 )
 
